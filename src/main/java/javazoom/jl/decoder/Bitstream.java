@@ -133,7 +133,7 @@ public final class Bitstream implements BitstreamErrors, AutoCloseable {
     /**
      * CRC calculator array.
      */
-    private Crc16[] crc = new Crc16[1];
+    private final Crc16[] crc = new Crc16[1];
 
     /**
      * Raw ID3v2 tag data.
@@ -572,7 +572,7 @@ public final class Bitstream implements BitstreamErrors, AutoCloseable {
      * @param errorCode the error code
      * @return new BitstreamException
      */
-    BitstreamException newBitstreamException(int errorCode) {
+    static BitstreamException newBitstreamException(int errorCode) {
         return new BitstreamException(errorCode, null);
     }
 
@@ -583,7 +583,7 @@ public final class Bitstream implements BitstreamErrors, AutoCloseable {
      * @param cause the cause
      * @return new BitstreamException
      */
-    BitstreamException newBitstreamException(int errorCode, Throwable cause) {
+    static BitstreamException newBitstreamException(int errorCode, Throwable cause) {
         return new BitstreamException(errorCode, cause);
     }
 

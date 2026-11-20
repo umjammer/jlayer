@@ -58,7 +58,7 @@ class BitstreamEdgeCaseTest {
         try (Bitstream bs = new Bitstream(new ByteArrayInputStream(data))) {
             // Read 32 bits from 24-bit stream
             int value = bs.getBits(32);
-            assertNotNull(Integer.valueOf(value), "Should return a value");
+            assertNotNull(value, "Should return a value");
 
             // Subsequent reads should handle EOF gracefully
             bs.getBits(8);

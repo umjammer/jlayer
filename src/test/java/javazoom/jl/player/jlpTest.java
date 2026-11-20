@@ -59,7 +59,7 @@ class jlpTest {
     private Properties props = null;
     private String filename = null;
 
-    static long time = System.getProperty("vavi.test", "").equals("ide") ? 100 * 1000 : 3 * 1000;
+    static final long time = System.getProperty("vavi.test", "").equals("ide") ? 100 * 1000 : 3 * 1000;
 
     @BeforeEach
     void setUp() throws Exception {
