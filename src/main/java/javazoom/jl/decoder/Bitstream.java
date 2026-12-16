@@ -176,6 +176,24 @@ public final class Bitstream implements BitstreamErrors, AutoCloseable {
     private boolean channelModeChangeAllowed = false;
 
     /**
+     * How many free-format headers in a row, with no frame read between them, need to agree before
+     * the stream is taken to be in free format rather than to hold junk that happens to look like
+     * one: an accidental header passes eleven sync bits and the field checks, a bitrate index of 0
+     * is one in sixteen of those, and three alike that are never interrupted by a real frame do not
+     * happen by accident.
+     */
+    private static final int FREE_FORMAT_EVIDENCE = 3;
+
+    /** version, layer, bitrate index and sample rate of a header: what free-format frames share */
+    private static final int FREE_FORMAT_MASK = 0xfffe_fc00;
+
+    /** the last free-format header seen while synchronizing, masked by FREE_FORMAT_MASK */
+    private int freeFormatHeader;
+
+    /** how many free-format headers like freeFormatHeader have been seen since a frame was read */
+    private int freeFormatCount;
+
+    /**
      * First frame flag for VBR parsing.
      */
     private boolean firstFrame = true;
@@ -425,6 +443,7 @@ public final class Bitstream implements BitstreamErrors, AutoCloseable {
 
         if (result != null) {
             totalFramesRead++;
+            freeFormatCount = 0;
         }
 
         return result;
@@ -552,6 +571,7 @@ public final class Bitstream implements BitstreamErrors, AutoCloseable {
         // re-reading it from the middle of a file would find a picture frame and believe it.
         this.position = landed;
         eof = false;
+        freeFormatCount = 0;
         // The Xing/Info frame is the first frame of the file and cannot be at a seek target, so a
         // second VBR parse has nothing to find and something to get wrong: parseVBR looks for "Xing",
         // "Info" or "VBRI" at a computed offset, and arbitrary audio data that happens to spell one
@@ -646,6 +666,9 @@ public final class Bitstream implements BitstreamErrors, AutoCloseable {
 
             headerString |= (syncBuf[3] & 0x0000_00ff);
             sync = isSyncMark(headerString, syncMode, syncWord);
+            if (!sync && isFreeFormatMark(headerString, syncMode, syncWord)) {
+                noteFreeFormat(headerString);
+            }
         } while (!sync);
 
         return headerString;
@@ -660,6 +683,43 @@ public final class Bitstream implements BitstreamErrors, AutoCloseable {
      * @return true if valid sync mark
      */
     public boolean isSyncMark(int headerString, int syncMode, int word) {
+        // free format: the frame size cannot be worked out, so it is not a frame this class can read
+        return isSyncMarkAnyBitrate(headerString, syncMode, word) &&
+                ((headerString >>> 12) & 0xf) != 0;
+    }
+
+    /**
+     * Whether the header would be a sync mark, but is in free format (bitrate index 0).
+     */
+    private boolean isFreeFormatMark(int headerString, int syncMode, int word) {
+        return ((headerString >>> 12) & 0xf) == 0 && isSyncMarkAnyBitrate(headerString, syncMode, word);
+    }
+
+    /**
+     * Counts a free-format header met while synchronizing, and gives up once enough of them agree.
+     *
+     * <p>Before free-format headers were recognized, their frame size was computed from a bitrate
+     * of 0, the check for the next header failed every time, and the stream was scanned to its end
+     * to yield nothing — indistinguishable from an empty file. A header that comes up by chance in
+     * junk is still skipped, as before; a stream that keeps presenting them is reported.
+     *
+     * @throws BitstreamException {@link BitstreamErrors#UNSUPPORTED_FREE_FORMAT} once the stream is
+     *         evidently in free format
+     */
+    private void noteFreeFormat(int headerString) throws BitstreamException {
+        int masked = headerString & FREE_FORMAT_MASK;
+        if (freeFormatCount > 0 && masked == freeFormatHeader) {
+            freeFormatCount++;
+        } else {
+            freeFormatHeader = masked;
+            freeFormatCount = 1;
+        }
+        if (freeFormatCount >= FREE_FORMAT_EVIDENCE) {
+            throw newBitstreamException(UNSUPPORTED_FREE_FORMAT);
+        }
+    }
+
+    private boolean isSyncMarkAnyBitrate(int headerString, int syncMode, int word) {
         boolean sync;
 
         if (syncMode == INITIAL_SYNC) {
