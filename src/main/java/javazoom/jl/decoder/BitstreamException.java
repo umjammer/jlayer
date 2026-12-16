@@ -68,6 +68,9 @@ public class BitstreamException extends JavaLayerException implements BitstreamE
         // REVIEW: use resource bundle to map error codes
         // to locale-sensitive strings.
 
-        return "Bitstream errorCode " + Integer.toHexString(errorcode);
+        String s = "Bitstream errorCode " + Integer.toHexString(errorcode);
+        if (errorcode == UNSUPPORTED_FREE_FORMAT)
+            s += ": free format (bitrate index 0) is not supported";
+        return s;
     }
 }

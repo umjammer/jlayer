@@ -37,6 +37,8 @@ class LayerIDecoder implements FrameDecoder {
     protected OBuffer buffer;
     protected int whichChannels;
     protected int mode;
+    /** channels written: 1 or 2, fixed for the stream */
+    protected int outputChannels;
 
     protected int num_subbands;
     protected Subband[] subbands;
@@ -55,6 +57,15 @@ class LayerIDecoder implements FrameDecoder {
         filter2 = filterB;
         this.buffer = buffer;
         whichChannels = whichCh;
+        outputChannels = (header.mode() == Header.SINGLE_CHANNEL) ? 1 : 2;
+    }
+
+    /**
+     * Sets the number of channels written, which stays that of the first frame when a stream
+     * changes between mono and stereo; see {@link Bitstream#setChannelModeChangeAllowed}.
+     */
+    void setOutputChannels(int outputChannels) {
+        this.outputChannels = outputChannels;
     }
 
     @Override
@@ -111,6 +122,10 @@ class LayerIDecoder implements FrameDecoder {
         boolean readReady = false;
         boolean writeReady = false;
         int mode = header.mode();
+        boolean both = whichChannels == OutputChannels.BOTH_CHANNELS;
+        // a frame whose channel count is not the output's: see Bitstream#setChannelModeChangeAllowed
+        boolean downmix = both && mode != Header.SINGLE_CHANNEL && outputChannels == 1;
+        boolean upmix = both && mode == Header.SINGLE_CHANNEL && outputChannels == 2;
         int i;
         do {
             for (i = 0; i < num_subbands; ++i)
@@ -119,8 +134,13 @@ class LayerIDecoder implements FrameDecoder {
                 for (i = 0; i < num_subbands; ++i)
                     writeReady = subbands[i].put_next_sample(whichChannels, filter1, filter2);
 
+                if (downmix)
+                    filter1.downmixInputFrom(filter2);
+                else if (upmix)
+                    filter2.copyInputFrom(filter1);
+
                 filter1.calculate_pcm_samples(buffer);
-                if ((whichChannels == OutputChannels.BOTH_CHANNELS) && (mode != Header.SINGLE_CHANNEL))
+                if (both && !downmix && (mode != Header.SINGLE_CHANNEL || upmix))
                     filter2.calculate_pcm_samples(buffer);
             } while (!writeReady);
         } while (!readReady);

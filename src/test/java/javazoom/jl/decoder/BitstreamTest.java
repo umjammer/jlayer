@@ -237,7 +237,7 @@ System.err.println("number_of_subbands=" + header.numberOfSubbands());
         assertTrue(bitstream.isClosed(), "Bitstream should be closed");
 
         // Closing again should be safe (idempotent)
-        assertDoesNotThrow(() -> bitstream.close(), "Multiple close calls should not throw");
+        assertDoesNotThrow(bitstream::close, "Multiple close calls should not throw");
     }
 
     @Test

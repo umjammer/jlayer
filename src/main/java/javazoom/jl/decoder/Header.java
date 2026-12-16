@@ -196,14 +196,14 @@ public final class Header {
                     if (hVersion == MPEG2_LSF) {
                         hVersion = MPEG25_LSF;
                     } else {
-                        throw stream.newBitstreamException(Bitstream.UNKNOWN_ERROR);
+                        throw Bitstream.newBitstreamException(Bitstream.UNKNOWN_ERROR);
                     }
                 }
 
                 // Parse sample frequency
                 h_sample_frequency = ((headerString >>> 10) & 3);
                 if (h_sample_frequency == 3) {
-                    throw stream.newBitstreamException(Bitstream.UNKNOWN_ERROR);
+                    throw Bitstream.newBitstreamException(Bitstream.UNKNOWN_ERROR);
                 }
             }
 
@@ -239,7 +239,7 @@ public final class Header {
 
             if ((framesize >= 0) && (framesizeloaded != framesize)) {
                 // Data loaded does not match expected framesize (might be ID3v1 TAG)
-                throw stream.newBitstreamException(Bitstream.INVALIDFRAME);
+                throw Bitstream.newBitstreamException(Bitstream.INVALIDFRAME);
             }
 
             // Check sync at current position

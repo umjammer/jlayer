@@ -133,7 +133,7 @@ public final class Bitstream implements BitstreamErrors, AutoCloseable {
     /**
      * CRC calculator array.
      */
-    private Crc16[] crc = new Crc16[1];
+    private final Crc16[] crc = new Crc16[1];
 
     /**
      * Raw ID3v2 tag data.
@@ -169,6 +169,29 @@ public final class Bitstream implements BitstreamErrors, AutoCloseable {
      * Single channel mode flag.
      */
     private boolean singleChMode;
+
+    /**
+     * Whether frames whose channel mode differs from the first frame's are accepted.
+     */
+    private boolean channelModeChangeAllowed = false;
+
+    /**
+     * How many free-format headers in a row, with no frame read between them, need to agree before
+     * the stream is taken to be in free format rather than to hold junk that happens to look like
+     * one: an accidental header passes eleven sync bits and the field checks, a bitrate index of 0
+     * is one in sixteen of those, and three alike that are never interrupted by a real frame do not
+     * happen by accident.
+     */
+    private static final int FREE_FORMAT_EVIDENCE = 3;
+
+    /** version, layer, bitrate index and sample rate of a header: what free-format frames share */
+    private static final int FREE_FORMAT_MASK = 0xfffe_fc00;
+
+    /** the last free-format header seen while synchronizing, masked by FREE_FORMAT_MASK */
+    private int freeFormatHeader;
+
+    /** how many free-format headers like freeFormatHeader have been seen since a frame was read */
+    private int freeFormatCount;
 
     /**
      * First frame flag for VBR parsing.
@@ -420,6 +443,7 @@ public final class Bitstream implements BitstreamErrors, AutoCloseable {
 
         if (result != null) {
             totalFramesRead++;
+            freeFormatCount = 0;
         }
 
         return result;
@@ -547,6 +571,7 @@ public final class Bitstream implements BitstreamErrors, AutoCloseable {
         // re-reading it from the middle of a file would find a picture frame and believe it.
         this.position = landed;
         eof = false;
+        freeFormatCount = 0;
         // The Xing/Info frame is the first frame of the file and cannot be at a seek target, so a
         // second VBR parse has nothing to find and something to get wrong: parseVBR looks for "Xing",
         // "Info" or "VBRI" at a computed offset, and arbitrary audio data that happens to spell one
@@ -572,7 +597,7 @@ public final class Bitstream implements BitstreamErrors, AutoCloseable {
      * @param errorCode the error code
      * @return new BitstreamException
      */
-    BitstreamException newBitstreamException(int errorCode) {
+    static BitstreamException newBitstreamException(int errorCode) {
         return new BitstreamException(errorCode, null);
     }
 
@@ -583,7 +608,7 @@ public final class Bitstream implements BitstreamErrors, AutoCloseable {
      * @param cause the cause
      * @return new BitstreamException
      */
-    BitstreamException newBitstreamException(int errorCode, Throwable cause) {
+    static BitstreamException newBitstreamException(int errorCode, Throwable cause) {
         return new BitstreamException(errorCode, cause);
     }
 
@@ -641,6 +666,9 @@ public final class Bitstream implements BitstreamErrors, AutoCloseable {
 
             headerString |= (syncBuf[3] & 0x0000_00ff);
             sync = isSyncMark(headerString, syncMode, syncWord);
+            if (!sync && isFreeFormatMark(headerString, syncMode, syncWord)) {
+                noteFreeFormat(headerString);
+            }
         } while (!sync);
 
         return headerString;
@@ -655,6 +683,43 @@ public final class Bitstream implements BitstreamErrors, AutoCloseable {
      * @return true if valid sync mark
      */
     public boolean isSyncMark(int headerString, int syncMode, int word) {
+        // free format: the frame size cannot be worked out, so it is not a frame this class can read
+        return isSyncMarkAnyBitrate(headerString, syncMode, word) &&
+                ((headerString >>> 12) & 0xf) != 0;
+    }
+
+    /**
+     * Whether the header would be a sync mark, but is in free format (bitrate index 0).
+     */
+    private boolean isFreeFormatMark(int headerString, int syncMode, int word) {
+        return ((headerString >>> 12) & 0xf) == 0 && isSyncMarkAnyBitrate(headerString, syncMode, word);
+    }
+
+    /**
+     * Counts a free-format header met while synchronizing, and gives up once enough of them agree.
+     *
+     * <p>Before free-format headers were recognized, their frame size was computed from a bitrate
+     * of 0, the check for the next header failed every time, and the stream was scanned to its end
+     * to yield nothing — indistinguishable from an empty file. A header that comes up by chance in
+     * junk is still skipped, as before; a stream that keeps presenting them is reported.
+     *
+     * @throws BitstreamException {@link BitstreamErrors#UNSUPPORTED_FREE_FORMAT} once the stream is
+     *         evidently in free format
+     */
+    private void noteFreeFormat(int headerString) throws BitstreamException {
+        int masked = headerString & FREE_FORMAT_MASK;
+        if (freeFormatCount > 0 && masked == freeFormatHeader) {
+            freeFormatCount++;
+        } else {
+            freeFormatHeader = masked;
+            freeFormatCount = 1;
+        }
+        if (freeFormatCount >= FREE_FORMAT_EVIDENCE) {
+            throw newBitstreamException(UNSUPPORTED_FREE_FORMAT);
+        }
+    }
+
+    private boolean isSyncMarkAnyBitrate(int headerString, int syncMode, int word) {
         boolean sync;
 
         if (syncMode == INITIAL_SYNC) {
@@ -662,7 +727,8 @@ public final class Bitstream implements BitstreamErrors, AutoCloseable {
             sync = ((headerString & 0xffe0_0000) == 0xffe0_0000);
         } else {
             sync = ((headerString & 0xfff8_0c00) == word) &&
-                    (((headerString & 0x0000_00c0) == 0x0000_00c0) == singleChMode);
+                    (channelModeChangeAllowed ||
+                     (((headerString & 0x0000_00c0) == 0x0000_00c0) == singleChMode));
         }
 
         // filter out invalid sample rate
@@ -857,6 +923,39 @@ public final class Bitstream implements BitstreamErrors, AutoCloseable {
      */
     public int getBitPosition() {
         return (wordPointer * 32) + bitIndex;
+    }
+
+    /**
+     * Allows a stream to change between mono and stereo part way through.
+     *
+     * <p>By default — as JLayer always has — every frame after the first must have the first
+     * frame's channel mode, mono or not, and any other frame is skipped as if it were junk. A stream
+     * that starts mono and continues stereo (spliced files, some internet radio) therefore loses
+     * every stereo frame, plus the last mono frame, whose look-ahead lands on one.
+     *
+     * <p>With this set, those frames are read. {@link Decoder} keeps the channel count of the first
+     * frame for the whole stream, because audio lines and the consumers of {@link OBuffer} are
+     * opened once: stereo frames are mixed down to mono when the output is mono, mono frames are
+     * written to both channels when it is stereo. Version, layer and sample rate must still match.
+     *
+     * <p>The price is that a resynchronization compares one bit less of the header, so a false sync
+     * mark is a little more likely; the check that the next frame starts where this one ends still
+     * applies.
+     *
+     * @param allowed true to accept frames whose channel mode differs from the first frame's
+     * @since 1.0.7
+     */
+    public void setChannelModeChangeAllowed(boolean allowed) {
+        channelModeChangeAllowed = allowed;
+    }
+
+    /**
+     * @return whether frames whose channel mode differs from the first frame's are accepted
+     * @see #setChannelModeChangeAllowed(boolean)
+     * @since 1.0.7
+     */
+    public boolean isChannelModeChangeAllowed() {
+        return channelModeChangeAllowed;
     }
 
     /**

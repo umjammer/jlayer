@@ -62,6 +62,14 @@ public interface BitstreamErrors extends JavaLayerErrors {
     int INVALIDFRAME = BITSTREAM_ERROR + 5;
 
     /**
+     * The stream is in free format (bitrate index 0), which is not supported: its frame size is
+     * not in the header, and nothing can be decoded without it.
+     *
+     * @since 1.0.7
+     */
+    int UNSUPPORTED_FREE_FORMAT = BITSTREAM_ERROR + 6;
+
+    /**
      *
      */
     int BITSTREAM_LAST = 0x1ff;

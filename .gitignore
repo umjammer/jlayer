@@ -7,3 +7,4 @@ setEnvAnt.bat
 doc
 tmp/
 /local.properties
+/SESSION.md
