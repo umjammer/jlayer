@@ -58,6 +58,16 @@ final class LayerIIIDecoder implements FrameDecoder {
     private final SynthesisFilter filter1, filter2;
     private final OBuffer buffer;
     private final int whichChannels;
+    /** channels written: 1 or 2, fixed for the stream */
+    private int outputChannels;
+    /** this frame is mono and the output stereo, so channel 0 is written to both */
+    private boolean upmix;
+    /** this frame is stereo and the output mono, so both channels are decoded and mixed */
+    private boolean downmix;
+    /** channel 0 of a granule being mixed down, waiting for channel 1 */
+    private final float[] downmixBuf = new float[SBLIMIT * SSLIMIT];
+    /** channels of the previous frame, to notice a change between mono and stereo */
+    private int previousChannels;
     private BitReserve br;
     private final III_SideInfo si;
 
@@ -67,9 +77,9 @@ final class LayerIIIDecoder implements FrameDecoder {
     private final int maxGr;
     private int frameStart;
     private int part2Start;
-    private final int channels;
-    private final int firstChannel;
-    private final int lastChannel;
+    private int channels;
+    private int firstChannel;
+    private int lastChannel;
     private final int sfreq;
 
     /**
@@ -158,12 +168,45 @@ final class LayerIIIDecoder implements FrameDecoder {
         whichChannels = whichCh;
 
         frameStart = 0;
-        channels = (this.header.mode() == Header.SINGLE_CHANNEL) ? 1 : 2;
+        outputChannels = (this.header.mode() == Header.SINGLE_CHANNEL) ? 1 : 2;
+        configureChannels();
         maxGr = (this.header.version() == Header.MPEG1) ? 2 : 1;
 
         sfreq = this.header.sampleFrequency() +
                 ((this.header.version() == Header.MPEG1) ? 3 :
                         (this.header.version() == Header.MPEG25_LSF) ? 6 : 0);    // SZD
+
+        for (int ch = 0; ch < 2; ch++)
+            for (int j = 0; j < 576; j++)
+                prevBlock[ch][j] = 0.0f;
+
+        nonzero[0] = nonzero[1] = 576;
+
+        br = new BitReserve();
+        si = new III_SideInfo();
+    }
+
+    /**
+     * Sets the number of channels written, which stays that of the first frame when a stream
+     * changes between mono and stereo; see {@link Bitstream#setChannelModeChangeAllowed}.
+     */
+    void setOutputChannels(int outputChannels) {
+        this.outputChannels = outputChannels;
+        configureChannels();
+    }
+
+    /**
+     * Works out, from the current header, how many channels this frame has and which of them are
+     * synthesized. A stereo frame for a mono output is decoded in both channels and mixed before
+     * synthesis; a mono frame for a stereo output is decoded once and synthesized in both channels.
+     */
+    private void configureChannels() {
+        channels = (header.mode() == Header.SINGLE_CHANNEL) ? 1 : 2;
+        boolean both = whichChannels == OutputChannels.BOTH_CHANNELS;
+        upmix = both && channels == 1 && outputChannels == 2;
+        // Not DOWN_MIX_CHANNELS, which mixes the spectra before the IMDCT with channel 0's block
+        // type: the two channels may use different ones, and each needs its own overlap history.
+        downmix = both && channels == 2 && outputChannels == 1;
 
         if (channels == 2) {
             switch (whichChannels) {
@@ -185,15 +228,6 @@ final class LayerIIIDecoder implements FrameDecoder {
         } else {
             firstChannel = lastChannel = 0;
         }
-
-        for (int ch = 0; ch < 2; ch++)
-            for (int j = 0; j < 576; j++)
-                prevBlock[ch][j] = 0.0f;
-
-        nonzero[0] = nonzero[1] = 576;
-
-        br = new BitReserve();
-        si = new III_SideInfo();
     }
 
     /**
@@ -228,6 +262,18 @@ final class LayerIIIDecoder implements FrameDecoder {
         int bytesToDiscard;
         int i;
 
+        configureChannels();
+        if (previousChannels != 0 && channels != previousChannels) {
+            // The overlap a channel carries into this frame. Going stereo the new channel continues
+            // what both channels played; going mono the one channel continues from their mix.
+            for (i = 0; i < SBLIMIT * SSLIMIT; i++) {
+                if (channels == 2)
+                    prevBlock[1][i] = prevBlock[0][i];
+                else
+                    prevBlock[0][i] = (prevBlock[0][i] + prevBlock[1][i]) * 0.5f;
+            }
+        }
+        previousChannels = channels;
         getSideInfo();
 
         for (i = 0; i < nSlots; i++)
@@ -286,7 +332,16 @@ final class LayerIIIDecoder implements FrameDecoder {
                     for (ss = 1; ss < SSLIMIT; ss += 2)
                         out1d[sb18 + ss] = -out1d[sb18 + ss];
 
-                if ((ch == 0) || (whichChannels == OutputChannels.RIGHT_CHANNEL)) {
+                if (downmix) {
+                    if (ch == 0) { // synthesized with channel 1
+                        System.arraycopy(out1d, 0, downmixBuf, 0, SBLIMIT * SSLIMIT);
+                        continue;
+                    }
+                    for (i = 0; i < SBLIMIT * SSLIMIT; i++)
+                        out1d[i] = (out1d[i] + downmixBuf[i]) * 0.5f;
+                }
+
+                if ((ch == 0) || downmix || (whichChannels == OutputChannels.RIGHT_CHANNEL)) {
                     for (ss = 0; ss < SSLIMIT; ss++) { // Polyphase synthesis
                         sb = 0;
                         for (sb18 = 0; sb18 < 576; sb18 += 18) {
@@ -294,7 +349,11 @@ final class LayerIIIDecoder implements FrameDecoder {
                             sb++;
                         }
                         filter1.inputSamples(samples1);
+                        if (upmix)
+                            filter2.copyInputFrom(filter1);
                         filter1.calculate_pcm_samples(buffer);
+                        if (upmix)
+                            filter2.calculate_pcm_samples(buffer);
                     }
                 } else {
                     for (ss = 0; ss < SSLIMIT; ss++) { // Polyphase synthesis

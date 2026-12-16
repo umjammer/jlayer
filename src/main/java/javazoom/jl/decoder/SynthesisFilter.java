@@ -125,6 +125,28 @@ final class SynthesisFilter {
     }
 
     /**
+     * Replaces the subband samples waiting here with the mean of them and those waiting in
+     * {@code other}, and clears {@code other}'s, which is never calculated in this use. Synthesis is
+     * linear, so mixing the subband samples is mixing the pcm samples. For a stereo frame decoded
+     * into a mono output.
+     */
+    void downmixInputFrom(SynthesisFilter other) {
+        for (int i = 0; i < 32; i++) {
+            samples[i] = (samples[i] + other.samples[i]) * 0.5f;
+            other.samples[i] = 0.0f;
+        }
+    }
+
+    /**
+     * Copies the subband samples waiting in {@code other} here. For a mono frame decoded into a
+     * stereo output: both channels then carry it, and this filter's history stays that of the audio
+     * it has played, so a later return to stereo continues smoothly.
+     */
+    void copyInputFrom(SynthesisFilter other) {
+        System.arraycopy(other.samples, 0, samples, 0, 32);
+    }
+
+    /**
      * Compute new values via a fast cosine transform.
      */
     private void computeNewV() {

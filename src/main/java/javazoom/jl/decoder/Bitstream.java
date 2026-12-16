@@ -171,6 +171,11 @@ public final class Bitstream implements BitstreamErrors, AutoCloseable {
     private boolean singleChMode;
 
     /**
+     * Whether frames whose channel mode differs from the first frame's are accepted.
+     */
+    private boolean channelModeChangeAllowed = false;
+
+    /**
      * First frame flag for VBR parsing.
      */
     private boolean firstFrame = true;
@@ -662,7 +667,8 @@ public final class Bitstream implements BitstreamErrors, AutoCloseable {
             sync = ((headerString & 0xffe0_0000) == 0xffe0_0000);
         } else {
             sync = ((headerString & 0xfff8_0c00) == word) &&
-                    (((headerString & 0x0000_00c0) == 0x0000_00c0) == singleChMode);
+                    (channelModeChangeAllowed ||
+                     (((headerString & 0x0000_00c0) == 0x0000_00c0) == singleChMode));
         }
 
         // filter out invalid sample rate
@@ -857,6 +863,39 @@ public final class Bitstream implements BitstreamErrors, AutoCloseable {
      */
     public int getBitPosition() {
         return (wordPointer * 32) + bitIndex;
+    }
+
+    /**
+     * Allows a stream to change between mono and stereo part way through.
+     *
+     * <p>By default — as JLayer always has — every frame after the first must have the first
+     * frame's channel mode, mono or not, and any other frame is skipped as if it were junk. A stream
+     * that starts mono and continues stereo (spliced files, some internet radio) therefore loses
+     * every stereo frame, plus the last mono frame, whose look-ahead lands on one.
+     *
+     * <p>With this set, those frames are read. {@link Decoder} keeps the channel count of the first
+     * frame for the whole stream, because audio lines and the consumers of {@link OBuffer} are
+     * opened once: stereo frames are mixed down to mono when the output is mono, mono frames are
+     * written to both channels when it is stereo. Version, layer and sample rate must still match.
+     *
+     * <p>The price is that a resynchronization compares one bit less of the header, so a false sync
+     * mark is a little more likely; the check that the next frame starts where this one ends still
+     * applies.
+     *
+     * @param allowed true to accept frames whose channel mode differs from the first frame's
+     * @since 1.0.7
+     */
+    public void setChannelModeChangeAllowed(boolean allowed) {
+        channelModeChangeAllowed = allowed;
+    }
+
+    /**
+     * @return whether frames whose channel mode differs from the first frame's are accepted
+     * @see #setChannelModeChangeAllowed(boolean)
+     * @since 1.0.7
+     */
+    public boolean isChannelModeChangeAllowed() {
+        return channelModeChangeAllowed;
     }
 
     /**

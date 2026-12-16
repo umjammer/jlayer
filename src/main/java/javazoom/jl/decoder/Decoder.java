@@ -254,7 +254,8 @@ public class Decoder implements DecoderErrors {
     public SampleBuffer decodeNextFrame(Bitstream stream) throws BitstreamException, DecoderException {
         Header h = stream.readFrame();
         if (h == null) return null;
-        int channels = (h.mode() == Header.SINGLE_CHANNEL) ? 1 : 2;
+        // after the first frame the output keeps that frame's channel count, whatever this one's
+        int channels = initialized ? outputChannels : (h.mode() == Header.SINGLE_CHANNEL) ? 1 : 2;
         SampleBuffer sb = new SampleBuffer(h.frequency(), channels);
         setOutputBuffer(sb);
         decodeFrame(h, stream);
@@ -303,6 +304,7 @@ public class Decoder implements DecoderErrors {
                     l3decoder = new LayerIIIDecoder(stream,
                             header, filter1, filter2,
                             output, OutputChannels.BOTH_CHANNELS);
+                    l3decoder.setOutputChannels(outputChannels);
                 }
 
                 yield l3decoder;
@@ -313,6 +315,7 @@ public class Decoder implements DecoderErrors {
                     l2decoder.create(stream,
                             header, filter1, filter2,
                             output, OutputChannels.BOTH_CHANNELS);
+                    l2decoder.setOutputChannels(outputChannels);
                 }
                 yield l2decoder;
             }
@@ -322,6 +325,7 @@ public class Decoder implements DecoderErrors {
                     l1decoder.create(stream,
                             header, filter1, filter2,
                             output, OutputChannels.BOTH_CHANNELS);
+                    l1decoder.setOutputChannels(outputChannels);
                 }
                 yield l1decoder;
             }
@@ -356,9 +360,9 @@ public class Decoder implements DecoderErrors {
         float[] factors = equalizer.getBandFactors();
         filter1 = new SynthesisFilter(0, scalefactor, factors);
 
-        // REVIEW: allow mono output for stereo
-        if (channels == 2)
-            filter2 = new SynthesisFilter(1, scalefactor, factors);
+        // Created for a mono output too: never calculated there, it holds the second channel of a
+        // stereo frame while that is mixed down (see Bitstream#setChannelModeChangeAllowed).
+        filter2 = new SynthesisFilter(1, scalefactor, factors);
 
         outputChannels = channels;
         outputFrequency = header.frequency();
